@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>都市開発ゲーム 完全版</title>
+<style>
+  body { margin:0; font-family: sans-serif; user-select:none; }
+  #game-container { position: relative; overflow: hidden; width: 800px; height: 800px; border:1px solid #000; margin:auto; }
+  #map { position: absolute; top:0; left:0; display:grid; grid-template-columns: repeat(50, 30px); grid-template-rows: repeat(50, 30px); }
+  .cell { width:30px; height:30px; border:1px solid #aaa; box-sizing:border-box; display:flex; justify-content:center; align-items:center; font-size:10px; text-align:center; cursor:pointer; }
+  #ui { width: 800px; margin:auto; display:flex; justify-content: space-between; padding:5px; }
+  button { margin:2px; }
+  #description, #populationMenu { position:fixed; top:50px; left:50%; transform:translateX(-50%); background:#fff; border:2px solid #000; padding:10px; display:none; max-height:500px; overflow:auto; z-index:1000; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="top-left">経済規模: 0</div>
+  <div id="top-right">年月: 0年0ヶ月</div>
+  <div id="bottom-left">人口: 0</div>
+  <div id="bottom-middle">観光客: 0</div>
+  <div id="bottom-right">お金: 0</div>
+  <button onclick="toggleDescription()">説明書</button>
+  <button onclick="togglePopulationMenu()">人口メニュー</button>
+  <button onclick="deleteSave()">セーブ削除</button>
+</div>
+<div id="game-container">
+  <div id="map"></div>
+</div>
+<div id="description"></div>
+<div id="populationMenu"></div>
+
+<script>
+// ==== 定数 ====
+const MAP_SIZE = 50;
+const CELL_SIZE = 30;
+const MONTH_INTERVAL = 42000; // 42秒
+let year = 0, month = 0;
+
+// ==== 資金・経済・人口 ====
+let money = 200000000; // 2億円
+let economy = 0;
+let totalPopulation = 0;
+let touristPopulation = 0;
+
+// ==== 世代別人口 ====
+let populationByAge = {child:0, student:0, youth:0, adult:0, senior:0};
+let births = 0;
+let deaths = 0;
+
+// ==== 建物情報 ====
+const buildings = {
+  "road": {name:"道路", color:"#888", size:1, price:100000},
+  "house": {name:"家", color:"#aaf", size:1, price:10000000, maxPop:100},
+  "mansionH": {name:"マンション横", color:"#55f", size:[1,2], price:40000000, maxPop:500},
+  "mansionV": {name:"マンション縦", color:"#55f", size:[2,1], price:40000000, maxPop:500},
+  "largeMansion": {name:"大型マンション", color:"#33f", size:2, price:100000000, maxPop:1200},
+  "towerMansion": {name:"タワーマンション", color:"#11f", size:2, price:200000000, maxPop:2500},
+  "shop": {name:"店", color:"#f55", size:1, price:10000000},
+  "supermarketH": {name:"スーパー横", color:"#f33", size:[1,2], price:30000000},
+  "supermarketV": {name:"スーパー縦", color:"#f33", size:[2,1], price:30000000},
+  "department": {name:"デパート", color:"#f11", size:2, price:90000000},
+  "tower": {name:"タワー", color:"#f00", size:2, price:300000000},
+  "rail": {name:"線路", color:"#666", size:1, price:100000},
+  "station": {name:"駅", color:"#ff0", size:1, price:100000000},
+  "stationM": {name:"駅マンション", color:"#ff0", size:1, price:200000000},
+  "office": {name:"役所", color:"#0f0", size:2, price:100000000},
+  "religion": {name:"宗教本部", color:"#0aa", size:[1,6], price:500000000},
+  "school": {name:"学校", color:"#fa0", size:2, price:500000000, studentCap:1000},
+  "temple": {name:"寺", color:"#a0a", size:1, price:10000000},
+  "buddha": {name:"大仏", color:"#aa0", size:2, price:1000000000},
+  "observation": {name:"展望台", color:"#0fa", size:1, price:300000000},
+  "zoo": {name:"動物園", color:"#f0f", size:[3,2], price:1500000000},
+  "cinema": {name:"映画館", color:"#8888ff", size:2, price:800000000},
+  "restaurant": {name:"レストラン", color:"#ff88aa", size:1, price:200000000},
+  "library": {name:"図書館", color:"#88ff88", size:[2,2], price:300000000},
+  "hospital": {name:"病院", color:"#ff8888", size:[2,2], price:500000000},
+  "onsen": {name:"温泉", color:"#88ffff", size:1, price:200000000},
+  "themepark": {name:"テーマパーク", color:"#ffcc00", size:[4,4], price:3000000000}
+};
+
+// ==== マップ生成 ====
+let map = Array.from({length:MAP_SIZE},()=>Array(MAP_SIZE).fill(null));
+const mapDiv = document.getElementById('map');
+
+for(let y=0;y<MAP_SIZE;y++){
+  for(let x=0;x<MAP_SIZE;x++){
+    let cell = document.createElement('div');
+    cell.classList.add('cell');
+    cell.dataset.x=x;
+    cell.dataset.y=y;
+    cell.addEventListener('click',()=>cellClicked(x,y));
+    mapDiv.appendChild(cell);
+  }
+}
+
+// ==== UI更新 ====
+function updateUI(){
+  document.getElementById('bottom-left').textContent = `人口: ${totalPopulation}`;
+  document.getElementById('bottom-middle').textContent = `観光客: ${touristPopulation}`;
+  document.getElementById('bottom-right').textContent = `お金: ${Math.floor(money)}`;
+  document.getElementById('top-left').textContent = `経済規模: ${Math.floor(economy)}`;
+  document.getElementById('top-right').textContent = `年月: ${year}年${month}ヶ月`;
+}
+
+// ==== セーブ/ロード ====
+function saveGame(){
+  localStorage.setItem('cityGame', JSON.stringify({map, money, economy, totalPopulation, populationByAge, births, deaths, year, month}));
+}
+function loadGame(){
+  let data = JSON.parse(localStorage.getItem('cityGame'));
+  if(data){
+    map=data.map;
+    money=data.money;
+    economy=data.economy;
+    totalPopulation=data.totalPopulation;
+    populationByAge=data.populationByAge;
+    births=data.births;
+    deaths=data.deaths;
+    year=data.year;
+    month=data.month;
+    redrawMap();
+    updateUI();
+  }
+}
+function deleteSave(){
+  if(confirm("セーブデータを削除しますか？")){
+    localStorage.removeItem('cityGame');
+    location.reload();
+  }
+}
+
+// ==== 建物設置 ====
+let selectedBuilding = null;
+function cellClicked(x,y){
+  if(map[y][x]){
+    if(confirm("建物を消しますか？ 半額返金されます")){
+      money += getBuildingPrice(map[y][x])/2;
+      map[y][x]=null;
+      redrawCell(x,y);
+      updateUI();
+    }
+    return;
+  }
+  if(!selectedBuilding) return;
+  let price = getBuildingPrice(selectedBuilding);
+  if(money<price){ alert("お金が足りません"); return; }
+  map[y][x]=selectedBuilding;
+  money -= price;
+  redrawCell(x,y);
+  updateUI();
+}
+
+function getBuildingPrice(name){
+  let b = buildings[name];
+  if(b.size instanceof Array) return b.price; else return b.price;
+}
+
+function redrawCell(x,y){
+  let cell = mapDiv.children[y*MAP_SIZE+x];
+  if(map[y][x]){
+    cell.style.background=buildings[map[y][x]].color;
+    cell.textContent=buildings[map[y][x]].name;
+  } else {
+    cell.style.background="#fff";
+    cell.textContent="";
+  }
+}
+
+function redrawMap(){
+  for(let y=0;y<MAP_SIZE;y++){
+    for(let x=0;x<MAP_SIZE;x++){
+      redrawCell(x,y);
+    }
+  }
+}
+
+// ==== 説明書・人口メニュー ====
+function toggleDescription(){
+  let desc = document.getElementById('description');
+  if(desc.style.display==="none"){
+    let html="<h3>建物説明書</h3><ul>";
+    for(let key in buildings){
+      html+=`<li>${buildings[key].name} : 効果・価格など説明</li>`;
+    }
+    html+="</ul><button onclick='toggleDescription()'>閉じる</button>";
+    desc.innerHTML=html;
+    desc.style.display="block";
+  } else desc.style.display="none";
+}
+function togglePopulationMenu(){
+  let menu = document.getElementById('populationMenu');
+  if(menu.style.display==="none"){
+    let html="<h3>人口メニュー</h3>";
+    html+=`<p>子供: ${populationByAge.child}</p>`;
+    html+=`<p>学生: ${populationByAge.student}</p>`;
+    html+=`<p>青年: ${populationByAge.youth}</p>`;
+    html+=`<p>大人: ${populationByAge.adult}</p>`;
+    html+=`<p>高齢者: ${populationByAge.senior}</p>`;
+    html+=`<p>出生数: ${births}</p>`;
+    html+=`<p>死亡数: ${deaths}</p>`;
+    html+="<button onclick='togglePopulationMenu()'>閉じる</button>";
+    menu.innerHTML=html;
+    menu.style.display="block";
+  } else menu.style.display="none";
+}
+
+// ==== 月次計算 ====
+function monthlyUpdate(){
+  month++;
+  if(month>11){ month=0; year++; }
+  births=0; deaths=0;
+  // --- 住宅魅力度計算 ---
+  for(let y=0;y<MAP_SIZE;y++){
+    for(let x=0;x<MAP_SIZE;x++){
+      let b = map[y][x];
+      if(!b) continue;
+      if(b==="house" || b==="mansionH" || b==="mansionV" || b==="largeMansion" || b==="towerMansion"){
+        let maxPop = buildings[b].maxPop*1.5;
+        let attractiveness=50; // placeholder 平均50
+        let popChange = 0;
+        if(attractiveness>=50) popChange = maxPop*0.05*(attractiveness/50);
+        else popChange = -maxPop*0.01*(50-attractiveness)/10;
+        totalPopulation += Math.floor(popChange);
+      }
+    }
+  }
+  // --- 経済計算 ---
+  economy = totalPopulation*1000000; // 1人100万円
+  money += totalPopulation*50000; // 1人5万円
+  money += economy*0.008; // 経済0.8%
+  // --- 観光客計算 ---
+  touristPopulation = Math.floor(totalPopulation*0.05); // 駅接続条件は省略中
+  money += touristPopulation*10000; // 1人1万円
+  updateUI();
+  saveGame();
+}
+
+setInterval(monthlyUpdate, MONTH_INTERVAL);
+
+// ==== 初期ロード ====
+loadGame();
+
+</script>
+</body>
+</html>
